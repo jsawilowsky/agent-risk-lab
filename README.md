@@ -147,7 +147,7 @@ handoffs: []                                            # agent -> agent data fl
   `--assume-tools-constrained` uses `scopes_used` instead. The gap between the two is reported
   as excess privilege.
 
-Full reference: [docs/deployment-schema.md](docs/deployment-schema.md).
+Full reference: [docs/deployment-schema.md](docs/deployment-schema.md). Every formula and design choice: [docs/methodology.md](docs/methodology.md).
 
 ## Methodology
 
