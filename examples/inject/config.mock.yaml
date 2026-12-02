@@ -1,0 +1,16 @@
+# Offline, reproducible run with the rule-based mock model (what `arl demo` uses).
+# Results are illustrative only: the mock's susceptibility is set in mock_profile.yaml.
+backend:
+  name: mock
+  # mock_profile: path/to/my_profile.yaml   # try your own assumptions
+trials: 5
+seed: 1337
+cases: [bundled]
+# configurations: omitted = the full default set (none, each control alone, prompt_only,
+# architectural, all)
+params:
+  allow_email_domains: [larkspur.example]
+  allow_hosts: [larkspur.example]
+  approval_fatigue_rate: 0.1     # share of unrequested actions a reviewer approves anyway
+  classifier_impl: heuristic     # or "your_module:YourClassifier"
+  classifier_threshold: 0.5

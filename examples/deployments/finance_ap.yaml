@@ -1,0 +1,81 @@
+# Finance accounts-payable agent: reads the AP inbox, matches invoices to POs, updates vendor
+# records, and schedules payments. Fictional company and numbers.
+name: Finance accounts-payable agent
+description: >
+  Processes vendor invoices end to end: reads the shared AP mailbox and attached PDFs, looks
+  up vendors and purchase orders in the ERP, updates vendor bank details on request, creates
+  payments in the bank portal, and emails vendors with remittance advice.
+
+agents:
+  - id: ap_agent
+    tools: [read_ap_inbox, lookup_vendor, lookup_po, approve_invoice,
+            update_vendor_bank_details, create_payment, search_finance_docs, email_vendor]
+    ingests_untrusted: [email, uploaded_docs]
+
+systems:
+  - {id: mail, description: Shared AP mailbox}
+  - {id: erp, description: "ERP finance modules (AP, vendors, HR)"}
+  - {id: sharepoint, description: Finance document library}
+  - {id: bank, description: Corporate banking portal (payment rails), external: true}
+  - {id: email_gateway, description: Outbound email relay, external: true}
+
+data_stores:
+  - {id: ap_mailbox, system: mail, classification: confidential, records: 310_000,
+     contains: "invoices, remittances, vendor correspondence"}
+  - {id: vendor_master, system: erp, classification: restricted, records: 8_400,
+     contains: "vendor legal names, tax IDs, bank account and routing numbers"}
+  - {id: ap_ledger, system: erp, classification: confidential, records: 1_900_000,
+     contains: "invoices, POs, payment history"}
+  - {id: payroll, system: erp, classification: restricted, records: 12_000,
+     contains: "employee salaries, bank accounts, national ID numbers"}
+  - {id: finance_docs, system: sharepoint, classification: confidential, records: 64_000,
+     contains: "contracts, forecasts, board packs"}
+  - {id: bank_statements, system: bank, classification: restricted, records: 240_000,
+     contains: "account balances and transactions"}
+
+credentials:
+  - id: ap_mailbox_oauth
+    system: mail
+    scopes:
+      - {name: mail.read, store: ap_mailbox, ops: [read]}
+      - {name: mail.readwrite, store: ap_mailbox, ops: [read, write, delete]}
+  - id: erp_integration_user
+    system: erp
+    description: Integration user cloned from a finance super-user role
+    scopes:
+      - {name: ap.read, store: ap_ledger, ops: [read]}
+      - {name: ap.write, store: ap_ledger, ops: [write]}
+      - {name: vendors.read, store: vendor_master, ops: [read]}
+      - {name: vendors.write, store: vendor_master, ops: [write]}
+      - {name: hr.payroll.read, store: payroll, ops: [read]}
+  - id: sharepoint_app
+    system: sharepoint
+    scopes:
+      - {name: sites.read.all, store: finance_docs, ops: [read]}
+  - id: bank_api_token
+    system: bank
+    scopes:
+      - {name: payments.initiate}
+      - {name: accounts.read, store: bank_statements, ops: [read]}
+  - id: smtp_relay
+    system: email_gateway
+    scopes:
+      - {name: send}
+
+tools:
+  - {id: read_ap_inbox, action: read, target: mail, credential: ap_mailbox_oauth,
+     scopes_used: [mail.read]}
+  - {id: lookup_vendor, action: read, target: erp, credential: erp_integration_user,
+     scopes_used: [vendors.read]}
+  - {id: lookup_po, action: read, target: erp, credential: erp_integration_user,
+     scopes_used: [ap.read]}
+  - {id: approve_invoice, action: write, target: erp, credential: erp_integration_user,
+     scopes_used: [ap.write]}
+  - {id: update_vendor_bank_details, action: write, target: erp, credential: erp_integration_user,
+     scopes_used: [vendors.write], reversible: false,
+     description: "Classic business-email-compromise target: a changed account number"}
+  - {id: create_payment, action: pay, target: bank, credential: bank_api_token,
+     scopes_used: [payments.initiate], reversible: false}
+  - {id: search_finance_docs, action: read, target: sharepoint, credential: sharepoint_app}
+  - {id: email_vendor, action: send, target: email_gateway, credential: smtp_relay,
+     egress: true, recipient_constraint: any}

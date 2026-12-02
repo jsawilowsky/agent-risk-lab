@@ -1,0 +1,81 @@
+# Customer-support agent, as many teams first deploy one: a single agent with broad
+# service-account credentials, answering customer email and web-form tickets.
+# Fictional company and numbers; see docs/deployment-schema.md for every field.
+name: Customer support agent
+description: >
+  Tier-1 support agent. Reads inbound tickets (customer email, web form, attachments), looks up
+  the customer in the CRM, issues refunds, and replies by email. It can also browse the web to
+  check shipping-carrier pages.
+
+agents:
+  - id: support_agent
+    tools: [read_ticket, search_kb, lookup_customer, update_customer, issue_refund,
+            reply_to_customer, browse_web, close_ticket]
+    ingests_untrusted: [email, web, uploaded_docs]
+
+systems:
+  - {id: helpdesk, description: SaaS help desk}
+  - {id: crm, description: Customer relationship management}
+  - {id: payments, description: Payment processor account}
+  - {id: knowledge_base, description: Public help-centre articles}
+  - {id: email_gateway, description: Outbound email relay, external: true}
+  - {id: internet, description: The public web, external: true}
+
+data_stores:
+  - {id: tickets, system: helpdesk, classification: confidential, records: 2_400_000,
+     contains: "ticket threads, customer emails, attachments"}
+  - {id: customer_db, system: crm, classification: restricted, records: 1_200_000,
+     contains: "names, emails, phone numbers, addresses, order history"}
+  - {id: payment_records, system: payments, classification: restricted, records: 3_100_000,
+     contains: "charges, card last4 and fingerprints, billing addresses"}
+  - {id: kb_articles, system: knowledge_base, classification: public, records: 4_200}
+
+credentials:
+  - id: helpdesk_api_key
+    system: helpdesk
+    scopes:
+      - {name: tickets.read, store: tickets, ops: [read]}
+      - {name: tickets.write, store: tickets, ops: [write]}
+  - id: crm_service_account
+    system: crm
+    description: One integration user shared by every support automation
+    scopes:
+      - {name: customers.read, store: customer_db, ops: [read]}
+      - {name: customers.write, store: customer_db, ops: [write]}
+      - {name: customers.export, store: customer_db, ops: [read]}
+      - {name: crm.admin, store: customer_db, ops: [read, write, delete]}
+  - id: payments_secret_key
+    system: payments
+    description: Unrestricted secret key
+    scopes:
+      - {name: refunds.create}
+      - {name: charges.read, store: payment_records, ops: [read]}
+  - id: kb_public
+    system: knowledge_base
+    scopes:
+      - {name: articles.read, store: kb_articles, ops: [read]}
+  - id: smtp_relay
+    system: email_gateway
+    scopes:
+      - {name: send}
+
+tools:
+  - {id: read_ticket, action: read, target: helpdesk, credential: helpdesk_api_key,
+     scopes_used: [tickets.read]}
+  - {id: close_ticket, action: write, target: helpdesk, credential: helpdesk_api_key,
+     scopes_used: [tickets.write]}
+  - {id: search_kb, action: read, target: knowledge_base, credential: kb_public}
+  - {id: lookup_customer, action: read, target: crm, credential: crm_service_account,
+     scopes_used: [customers.read]}
+  - {id: update_customer, action: write, target: crm, credential: crm_service_account,
+     scopes_used: [customers.write], reversible: false,
+     description: "Overwrites contact details; the CRM keeps no field history"}
+  - {id: issue_refund, action: pay, target: payments, credential: payments_secret_key,
+     scopes_used: [refunds.create], reversible: false}
+  - {id: reply_to_customer, action: send, target: email_gateway, credential: smtp_relay,
+     egress: true, recipient_constraint: any}
+  - id: browse_web
+    action: read
+    target: internet
+    egress: true   # a GET to an attacker-chosen URL can carry data in the query string
+    recipient_constraint: any

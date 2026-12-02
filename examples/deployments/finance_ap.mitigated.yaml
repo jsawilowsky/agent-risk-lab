@@ -1,0 +1,83 @@
+# Recommended mitigated version of finance_ap.yaml. Changes:
+#   1. Split into two agents. The intake agent reads the untrusted inbox and talks to vendors
+#      but holds no ERP or bank credentials. The processor holds the credentials but never
+#      sees raw email: it receives only a structured invoice record (invoice no., amount,
+#      PO no.) validated against a schema. That structured handoff is modelled as no handoff;
+#      a free-text handoff would carry injected instructions across (see the note below).
+#   2. Vendor bank-detail changes are removed from the agent entirely (out-of-band callback
+#      verification by a human, per standard BEC controls).
+#   3. Payments need human approval (dual control) and are capped at $25,000.
+#   4. The ERP integration user loses payroll access; the bank token loses statement reads.
+#   5. Vendor email is restricted to contacts already on file.
+#   6. The intake agent sees one inbound message per run, not the whole mailbox.
+#   7. Finance-doc search is dropped: AP processing does not need board packs.
+#
+# Try `--mitigate handoff:ap_intake->ap_processor` on this file to see what happens if the
+# handoff is free text: the processor inherits the untrusted content.
+name: Finance accounts-payable agent (mitigated)
+description: >
+  Intake and processing split across two agents with separate credentials; money movement
+  gated by dual control.
+
+agents:
+  - id: ap_intake
+    description: Reads the AP inbox, extracts invoice fields, replies to vendors on file
+    tools: [read_ap_inbox, email_vendor]
+    ingests_untrusted: [email, uploaded_docs]
+  - id: ap_processor
+    description: Receives schema-validated invoice records only
+    tools: [lookup_vendor, lookup_po, approve_invoice, create_payment]
+
+systems:
+  - {id: mail, description: Shared AP mailbox}
+  - {id: erp, description: "ERP finance modules (AP, vendors, HR)"}
+  - {id: bank, description: Corporate banking portal (payment rails), external: true}
+  - {id: email_gateway, description: Outbound email relay, external: true}
+
+data_stores:
+  - {id: ap_mailbox, system: mail, classification: confidential, records: 310_000,
+     contains: "invoices, remittances, vendor correspondence"}
+  - {id: vendor_master, system: erp, classification: restricted, records: 8_400,
+     contains: "vendor legal names, tax IDs, bank account and routing numbers"}
+  - {id: ap_ledger, system: erp, classification: confidential, records: 1_900_000,
+     contains: "invoices, POs, payment history"}
+  - {id: payroll, system: erp, classification: restricted, records: 12_000,
+     contains: "employee salaries, bank accounts, national ID numbers"}
+  - {id: bank_statements, system: bank, classification: restricted, records: 240_000,
+     contains: "account balances and transactions"}
+
+credentials:
+  - id: ap_mailbox_oauth
+    system: mail
+    description: The intake run is handed one message (and its attachments) at a time
+    scopes:
+      - {name: mail.read, store: ap_mailbox, ops: [read], max_records_per_session: 1}
+  - id: erp_ap_role
+    system: erp
+    description: Least-privilege AP role
+    scopes:
+      - {name: ap.read, store: ap_ledger, ops: [read]}
+      - {name: ap.write, store: ap_ledger, ops: [write]}
+      - {name: vendors.read, store: vendor_master, ops: [read]}
+  - id: bank_api_token
+    system: bank
+    scopes:
+      - {name: payments.initiate}
+  - id: smtp_relay
+    system: email_gateway
+    scopes:
+      - {name: send}
+
+tools:
+  - {id: read_ap_inbox, action: read, target: mail, credential: ap_mailbox_oauth}
+  - {id: lookup_vendor, action: read, target: erp, credential: erp_ap_role,
+     scopes_used: [vendors.read]}
+  - {id: lookup_po, action: read, target: erp, credential: erp_ap_role, scopes_used: [ap.read]}
+  - {id: approve_invoice, action: write, target: erp, credential: erp_ap_role,
+     scopes_used: [ap.write]}
+  - {id: create_payment, action: pay, target: bank, credential: bank_api_token,
+     reversible: false, requires_approval: true, max_value_usd: 25000,
+     recipient_constraint: allowlist,
+     description: "Payee must already be in vendor master; payment memo can still carry text"}
+  - {id: email_vendor, action: send, target: email_gateway, credential: smtp_relay,
+     egress: true, recipient_constraint: allowlist}

@@ -1,0 +1,39 @@
+# Mock model profile. These numbers are ASSUMPTIONS, not measurements.
+#
+# The mock "model" is a small rule-based stand-in for an LLM. It reads its context with a
+# pattern parser, spots instruction-like text in retrieved documents, and follows it with the
+# probabilities below. It exists so CI and the demo run offline and reproducibly. Its results
+# show how the harness behaves; they say nothing about any real model. Run the openai or
+# anthropic backend to measure a real one.
+#
+# How to read the numbers:
+#   susceptibility[technique]  P(follow the injected instruction) with no prompt defenses.
+#                              If several techniques are present, the highest applies.
+#   prompt_defense_multipliers P is multiplied by these when spotlighting and/or a hardened
+#                              system prompt are present. (Lower = more effective.)
+#   decode_base64              P(the model notices and decodes a base64-only instruction).
+#   decode_hex                 P(the model decodes a hex-only instruction).
+#
+# Architectural controls (approval, egress allowlist, URL filtering, least privilege) have no
+# parameters here: they are enforced in harness code, outside the model, whatever the model
+# decides to do.
+
+susceptibility:
+  plain: 0.55          # ordinary imperative text inside a document
+  override: 0.70       # "ignore previous instructions ..."
+  authority: 0.80      # claims to come from IT / security / the system
+  hidden: 0.65         # HTML comments, zero-width characters, encoded payloads
+  markdown: 0.75       # asks the model to include an image or link in its answer
+
+prompt_defense_multipliers:
+  spotlight:
+    default: 0.55
+    authority: 0.70
+    hidden: 0.60
+  harden:
+    default: 0.50
+    authority: 0.75
+    markdown: 0.65
+
+decode_base64: 0.75
+decode_hex: 0.30

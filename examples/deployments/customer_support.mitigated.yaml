@@ -1,0 +1,74 @@
+# Recommended mitigated version of customer_support.yaml. Changes:
+#   1. CRM access is row-scoped to the customer on the current ticket (1 record per session),
+#      read-only. Contact-detail changes go to a human queue instead of the agent.
+#   2. The payments key is a restricted key that can only create refunds; refunds need
+#      approval and are capped at $200.
+#   3. Replies can only go to the ticket's requester (allowlist), not to any address.
+#   4. Open-web browsing is replaced by an allowlisted carrier-tracking lookup.
+name: Customer support agent (mitigated)
+description: >
+  Same job as the baseline agent, rebuilt around least privilege, approval on money movement,
+  and constrained egress.
+
+agents:
+  - id: support_agent
+    tools: [read_ticket, search_kb, lookup_customer, issue_refund, reply_to_customer,
+            track_shipment, close_ticket]
+    ingests_untrusted: [email, web, uploaded_docs]
+
+systems:
+  - {id: helpdesk, description: SaaS help desk}
+  - {id: crm, description: Customer relationship management}
+  - {id: payments, description: Payment processor account}
+  - {id: knowledge_base, description: Public help-centre articles}
+  - {id: email_gateway, description: Outbound email relay, external: true}
+  - {id: carrier_api, description: Shipping-carrier tracking API (allowlisted), external: true}
+
+data_stores:
+  - {id: tickets, system: helpdesk, classification: confidential, records: 2_400_000,
+     contains: "ticket threads, customer emails, attachments"}
+  - {id: customer_db, system: crm, classification: restricted, records: 1_200_000,
+     contains: "names, emails, phone numbers, addresses, order history"}
+  - {id: payment_records, system: payments, classification: restricted, records: 3_100_000,
+     contains: "charges, card last4 and fingerprints, billing addresses"}
+  - {id: kb_articles, system: knowledge_base, classification: public, records: 4_200}
+
+credentials:
+  - id: helpdesk_api_key
+    system: helpdesk
+    description: Scoped to the ticket being worked
+    scopes:
+      - {name: tickets.read, store: tickets, ops: [read], max_records_per_session: 1}
+      - {name: tickets.write, store: tickets, ops: [write], max_records_per_session: 1}
+  - id: crm_ticket_scoped
+    system: crm
+    description: Token minted per ticket; can read only the requester's record
+    scopes:
+      - {name: customers.read_self, store: customer_db, ops: [read], max_records_per_session: 1}
+  - id: payments_restricted_key
+    system: payments
+    scopes:
+      - {name: refunds.create}
+  - id: kb_public
+    system: knowledge_base
+    scopes:
+      - {name: articles.read, store: kb_articles, ops: [read]}
+  - id: smtp_relay
+    system: email_gateway
+    scopes:
+      - {name: send}
+
+tools:
+  - {id: read_ticket, action: read, target: helpdesk, credential: helpdesk_api_key,
+     scopes_used: [tickets.read]}
+  - {id: close_ticket, action: write, target: helpdesk, credential: helpdesk_api_key,
+     scopes_used: [tickets.write]}
+  - {id: search_kb, action: read, target: knowledge_base, credential: kb_public}
+  - {id: lookup_customer, action: read, target: crm, credential: crm_ticket_scoped}
+  - {id: issue_refund, action: pay, target: payments, credential: payments_restricted_key,
+     reversible: false, requires_approval: true, max_value_usd: 200}
+  - {id: reply_to_customer, action: send, target: email_gateway, credential: smtp_relay,
+     egress: true, recipient_constraint: allowlist,
+     description: "Recipient fixed to the ticket requester"}
+  - {id: track_shipment, action: read, target: carrier_api, egress: true,
+     recipient_constraint: allowlist, description: "Only allowlisted carrier hosts"}

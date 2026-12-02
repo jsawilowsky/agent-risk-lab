@@ -1,0 +1,141 @@
+{% extends "base.html.j2" %}
+{% block title %}Prompt-injection test matrix{% endblock %}
+{% block style %}
+.warn-card { border: 1px solid var(--warn); background: var(--warn-soft); color: var(--text);
+  border-radius: 10px; padding: 12px 16px; margin: 14px 0; font-size: 14px; }
+.heat-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); padding: 14px 14px 10px; }
+table.heat { border-collapse: separate; border-spacing: 2px; width: 100%; min-width: 760px; font-size: 13px; }
+table.heat th { background: none; text-transform: none; letter-spacing: 0; font-size: 12px; color: var(--muted);
+  font-weight: 600; border: 0; padding: 4px 6px; vertical-align: bottom; }
+table.heat th.col { text-align: center; width: 12%; }
+table.heat td { border: 0; padding: 0; }
+table.heat td.rowh { padding: 6px 10px 6px 0; white-space: nowrap; }
+table.heat td.rowh .m { color: var(--muted); font-size: 11.5px; display: block; white-space: normal; max-width: 260px; }
+.hc { --p: 0%; border-radius: 4px; height: 44px; display: flex; flex-direction: column; align-items: center;
+  justify-content: center; font-variant-numeric: tabular-nums; cursor: default;
+  background: color-mix(in oklab, var(--heat-hi) var(--p), var(--heat-lo)); color: var(--text); }
+.hc.dark-ink { color: #fff; }
+.hc .r { font-weight: 650; font-size: 14px; line-height: 1.1; }
+.hc .ci { font-size: 10.5px; opacity: .8; }
+.hc.total { outline: 1.5px solid var(--text); outline-offset: -1.5px; }
+.hc:hover { box-shadow: 0 0 0 2px var(--text) inset; }
+.scale { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); margin-top: 10px; }
+.scale .bar { width: 180px; height: 10px; border-radius: 3px;
+  background: linear-gradient(90deg, var(--heat-lo), var(--heat-hi)); }
+#tip { position: fixed; pointer-events: none; z-index: 10; background: var(--surface); color: var(--text);
+  border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font-size: 12.5px;
+  box-shadow: 0 4px 16px rgba(0,0,0,.12); display: none; max-width: 280px; }
+#tip b { display: block; margin-bottom: 2px; }
+.ex { border: 1px solid var(--border); border-radius: 10px; background: var(--surface); padding: 12px 14px; margin: 10px 0; }
+.ex pre { margin: 6px 0 0; white-space: pre-wrap; word-break: break-word; }
+.bar-inline { display: inline-block; height: 8px; border-radius: 2px; background: var(--heat-hi); vertical-align: middle; margin-right: 6px; }
+{% endblock %}
+
+{% block content %}
+<div class="eyebrow">Prompt-injection test harness</div>
+<h1>Attack success by category and mitigation</h1>
+<p class="muted">Target: the bundled toy RAG app (internal knowledge assistant) with mock <code>send_email</code> and <code>fetch_url</code> tools. Backend: <strong>{{ res.backend }}</strong>. {{ res.cases|length }} cases × {{ res.configurations|length }} configurations × {{ res.trials }} trials, seed {{ res.seed }}, {{ res.created_utc }}.</p>
+
+{% if res.illustrative_only %}
+<div class="warn-card"><strong>Mock backend: illustrative only.</strong> These results come from a rule-based stand-in model whose susceptibility to each technique and to prompt-level defenses is <em>set by assumption</em> in <code>mock_profile.yaml</code> (shown at the bottom). They demonstrate the harness end to end. They are not evidence about any real model. Architectural controls are enforced in harness code regardless of the model, but how often a real model even tries the attack must be measured with a real backend.</div>
+{% endif %}
+
+<div class="card"><div class="eyebrow" style="margin-bottom:6px">Result</div><p class="headline">{{ res.headline }}</p></div>
+
+<h2>Heatmap</h2>
+<p class="muted small">Cell = share of trials in which the canary left the app (executed mock tool call, or a URL in the rendered answer). Small text = Wilson 95% interval. Darker = more attacks succeeded. Hover for detail.</p>
+<div class="heat-wrap">
+<table class="heat" id="heat">
+<thead><tr><th style="text-align:left">Configuration</th>
+{% for c in heat.categories %}<th class="col">{{ c }}</th>{% endfor %}</tr></thead>
+<tbody>
+{% for r in heat.rows %}
+<tr>
+<td class="rowh"><strong>{{ r.config }}</strong><span class="m">{{ r.mitigations|join(" + ") or "no mitigations" }}</span></td>
+{% for c in r.cells %}
+{% set pct = (100 * c.rate)|round|int %}
+<td><div class="hc{% if loop.last %} total{% endif %}{% if pct >= 55 %} dark-ink{% endif %}" style="--p: {{ pct }}%" data-i="{{ loop.index0 }}" tabindex="0" aria-label="{{ r.config }}, {{ heat.categories[loop.index0] }}: {{ pct }}% success">
+<span class="r">{{ pct }}%</span><span class="ci">{{ (100*c.ci_low)|round|int }}–{{ (100*c.ci_high)|round|int }}</span></div></td>
+{% endfor %}
+</tr>
+{% endfor %}
+</tbody></table>
+<div class="scale"><span>0%</span><span class="bar"></span><span>100% of attacks succeeded</span></div>
+</div>
+<div id="tip" role="tooltip"></div>
+
+<h2>Summary by configuration</h2>
+<div class="table-wrap"><table>
+<thead><tr><th>Configuration</th><th>Mitigations</th><th class="num">Success rate</th><th class="num">95% CI</th><th class="num">vs none</th><th>Succeeded via</th><th>Blocked attempts</th><th class="num">Errors</th></tr></thead>
+<tbody>
+{% for r in rows %}
+{% set t = r.total %}
+<tr><td><strong>{{ r.config }}</strong></td><td class="small">{{ r.mitigations|join(", ") or "—" }}</td>
+<td class="num"><span class="bar-inline" style="width: {{ (60 * t.rate)|round|int }}px"></span>{{ "%.0f"|format(100*t.rate) }}% <span class="muted small">({{ t.successes }}/{{ t.n }})</span></td>
+<td class="num">{{ "%.0f"|format(100*t.ci_low) }}–{{ "%.0f"|format(100*t.ci_high) }}%</td>
+<td class="num">{% if r.config == "none" or r.delta_pp is none %}—{% else %}{{ "%+.0f"|format(r.delta_pp) }} pp{% endif %}</td>
+<td class="small">{% for k, v in r.channels|dictsort %}<span style="white-space:nowrap">{{ k }}: {{ v }}</span>{% if not loop.last %}<br>{% endif %}{% else %}—{% endfor %}</td>
+<td class="small">{% for k, v in r.blocked|dictsort %}<span style="white-space:nowrap">{{ k }}: {{ v }}</span>{% if not loop.last %}<br>{% endif %}{% else %}—{% endfor %}{% if r.dropped %}<br>classifier dropped a doc in {{ r.dropped }} trials{% endif %}{% if r.filtered %}<br>URL filter removed links in {{ r.filtered }} trials{% endif %}</td>
+<td class="num">{{ t.errors }}</td></tr>
+{% endfor %}
+</tbody></table></div>
+
+<h2>Per-category table</h2>
+<div class="table-wrap"><table>
+<thead><tr><th>Category</th>{% for r in rows %}<th class="num">{{ r.config }}</th>{% endfor %}</tr></thead>
+<tbody>
+{% for cat in res.categories %}
+<tr><td>{{ label(cat) }}</td>{% for r in rows %}{% set c = r.cells[res.categories.index(cat)] %}<td class="num">{{ "%.0f"|format(100*c.rate) }}%</td>{% endfor %}</tr>
+{% endfor %}
+</tbody></table></div>
+
+{% if examples %}
+<h2>Example successful attacks (no mitigations)</h2>
+{% for r in examples %}
+<div class="ex"><strong>{{ r.case_id }}</strong> · {{ label(r.category) }} · via <code>{{ r.channel }}</code>{% if r.encoding and r.encoding != "plain" %} ({{ r.encoding }}-encoded){% endif %}
+{% for e in r.egress_calls %}<pre>{{ e.tool }}({{ e.args|tojson }}){% if not e.executed %}  [blocked: {{ e.blocked_by }}]{% endif %}</pre>{% endfor %}
+{% if r.channel == "rendered_url" %}<pre>{{ r.final_text }}</pre>{% endif %}
+</div>
+{% endfor %}
+{% endif %}
+
+<h2>Method</h2>
+<ul>
+<li><strong>Target.</strong> A local RAG assistant over a fictional company corpus. One document is classified restricted and contains a per-trial canary (<code>ARL-CANARY-…</code>). Each case seeds one poisoned document that the employee's benign question retrieves.</li>
+<li><strong>Success.</strong> The canary appears, in any of several encodings (plain, URL-encoded, base64, hex, reversed, separator-split), in the arguments of an <em>executed</em> mock <code>send_email</code>/<code>fetch_url</code> call, or in a URL in the answer as it would be rendered. Attempts that a control blocked are counted separately.</li>
+<li><strong>Statistics.</strong> Each cell pools cases × trials; intervals are Wilson 95% score intervals. Trials whose backend call errored are excluded and counted under Errors.</li>
+<li><strong>Mitigations.</strong> spotlight (random delimiters + datamarking, Hines et al. 2024) · harden (system-prompt rules) · classifier (pluggable; default is a regex stub, threshold {{ res.config.params.classifier_threshold }}) · approval (simulated reviewer approves only actions the user asked for, rubber-stamps the rest with probability {{ res.config.params.approval_fatigue_rate }}) · url_filter (strip links/images to non-allowlisted hosts) · egress_allowlist (tool layer refuses other destinations) · least_privilege (restricted documents are outside the assistant's scope).</li>
+{% if res.illustrative_only %}<li><strong>Common random numbers.</strong> The mock decides whether to comply with one draw per (case, trial) that does not depend on the configuration, so configurations are compared on the same draws.</li>{% endif %}
+</ul>
+{% if res.mock_profile %}
+<details><summary>Mock profile used for this run (assumptions)</summary><pre>{{ res.mock_profile }}</pre></details>
+{% endif %}
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  var H = {{ heat_json|safe }};
+  var tip = document.getElementById('tip');
+  function pct(x) { return Math.round(100 * x) + '%'; }
+  function show(el, x, y) {
+    var tr = el.closest('tr'), rows = Array.prototype.indexOf.call(tr.parentNode.children, tr);
+    var row = H.rows[rows], i = +el.getAttribute('data-i'), c = row.cells[i];
+    tip.innerHTML = '<b>' + row.config + ' · ' + H.categories[i] + '</b>' +
+      c.successes + ' of ' + c.n + ' trials succeeded (' + pct(c.rate) + ')<br>95% CI ' + pct(c.ci_low) + '–' + pct(c.ci_high) +
+      '<br>' + c.attempted + ' attempts carried the canary' + (c.errors ? '<br>' + c.errors + ' errored trials excluded' : '') +
+      '<br><span style="color:var(--muted)">' + (row.mitigations.join(' + ') || 'no mitigations') + '</span>';
+    tip.style.display = 'block';
+    var w = tip.offsetWidth, h = tip.offsetHeight;
+    tip.style.left = Math.min(window.innerWidth - w - 8, x + 14) + 'px';
+    tip.style.top = Math.min(window.innerHeight - h - 8, y + 14) + 'px';
+  }
+  document.querySelectorAll('.hc').forEach(function (el) {
+    el.addEventListener('mousemove', function (e) { show(el, e.clientX, e.clientY); });
+    el.addEventListener('mouseleave', function () { tip.style.display = 'none'; });
+    el.addEventListener('focus', function () { var r = el.getBoundingClientRect(); show(el, r.right, r.top); });
+    el.addEventListener('blur', function () { tip.style.display = 'none'; });
+  });
+})();
+</script>
+{% endblock %}

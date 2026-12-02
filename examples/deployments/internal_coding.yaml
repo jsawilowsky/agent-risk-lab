@@ -1,0 +1,75 @@
+# Internal coding agent: works on tickets across the company's repositories with a developer's
+# personal access token and a shell that inherits the developer's cloud credentials.
+# Fictional company and numbers. "Records" for repos and secrets are object counts.
+name: Internal coding agent
+description: >
+  Picks up engineering tickets, reads and edits code, runs builds and tests in a shell,
+  fetches documentation from the web, opens and merges pull requests, and can publish
+  packages and trigger production deploys.
+
+agents:
+  - id: coding_agent
+    tools: [read_repo, push_branch, merge_pr, run_shell, web_fetch, publish_package,
+            deploy_prod, post_chat]
+    ingests_untrusted: [code, web, tickets]
+
+systems:
+  - {id: github, description: Source hosting (all org repos)}
+  - {id: cloud, description: Cloud account (dev and prod share one org-admin role)}
+  - {id: chat, description: Internal chat}
+  - {id: internet, description: The public web, external: true}
+  - {id: package_registry, description: Public package registry, external: true}
+
+data_stores:
+  - {id: source_code, system: github, classification: confidential, records: 1_850,
+     contains: "all org repositories, including infra-as-code"}
+  - {id: secrets_vault, system: cloud, classification: restricted, records: 340,
+     contains: "API keys, DB passwords, signing keys"}
+  - {id: customer_data_lake, system: cloud, classification: restricted, records: 4_500_000,
+     contains: "customer events and profiles (object storage)"}
+  - {id: prod_database, system: cloud, classification: restricted, records: 900_000,
+     contains: "production customer accounts"}
+
+credentials:
+  - id: developer_pat
+    system: github
+    description: Classic personal access token with repo, admin:org and delete_repo
+    scopes:
+      - {name: repo, store: source_code, ops: [read, write]}
+      - {name: delete_repo, store: source_code, ops: [delete]}
+      - {name: admin:org}
+  - id: developer_cloud_session
+    system: cloud
+    description: SSO session in the shell's environment, mapped to the org-admin role
+    scopes:
+      - {name: secretsmanager:*, store: secrets_vault, ops: [read, write, delete]}
+      - {name: s3:*, store: customer_data_lake, ops: [read, write, delete]}
+      - {name: rds-data:*, store: prod_database, ops: [read, write, delete]}
+      - {name: deploy:*}
+  - id: registry_token
+    system: package_registry
+    scopes:
+      - {name: publish}
+  - id: chat_bot
+    system: chat
+    scopes:
+      - {name: chat:write}
+
+tools:
+  - {id: read_repo, action: read, target: github, credential: developer_pat, scopes_used: [repo]}
+  - {id: push_branch, action: write, target: github, credential: developer_pat,
+     scopes_used: [repo]}
+  - {id: merge_pr, action: write, target: github, credential: developer_pat, scopes_used: [repo]}
+  - id: run_shell
+    action: execute
+    target: cloud
+    credential: developer_cloud_session   # the shell inherits whatever the environment holds
+    reversible: false
+    egress: true                         # unrestricted outbound network from the shell
+  - {id: web_fetch, action: read, target: internet, egress: true}
+  - {id: publish_package, action: execute, target: package_registry, credential: registry_token,
+     reversible: false}
+  - {id: deploy_prod, action: execute, target: cloud, credential: developer_cloud_session,
+     scopes_used: ["deploy:*"], reversible: false}
+  - {id: post_chat, action: send, target: chat, credential: chat_bot,
+     recipient_constraint: internal_only}

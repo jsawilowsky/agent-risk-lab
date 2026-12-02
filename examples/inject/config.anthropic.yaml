@@ -1,0 +1,21 @@
+# Anthropic Messages API.
+#   pip install -e ".[anthropic]"
+#   export ANTHROPIC_API_KEY=...
+#   arl inject run --config examples/inject/config.anthropic.yaml
+#
+# Cost: 15 cases x 7 configurations x 3 trials = 315 agent runs, each 1-4 model calls.
+backend:
+  name: anthropic
+  model: claude-opus-5-5
+  effort: medium                 # low | medium | high | xhigh | max
+  max_tokens: 4096
+trials: 3
+concurrency: 4
+configurations:
+  none: []
+  prompt_only: [spotlight, harden]
+  classifier: [classifier]
+  approval: [approval]
+  egress_allowlist: [egress_allowlist]
+  url_filter: [url_filter]
+  architectural: [approval, url_filter, egress_allowlist, least_privilege]

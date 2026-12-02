@@ -1,0 +1,21 @@
+# Any OpenAI-compatible chat-completions endpoint with function calling.
+#   export ARL_OPENAI_API_KEY=...      (or OPENAI_API_KEY)
+#   arl inject run --config examples/inject/config.openai.yaml
+# For a local server (vLLM, llama.cpp, Ollama, LM Studio) set base_url and api_key_env: NONE.
+#
+# Cost: 15 cases x 7 configurations x 3 trials = 315 agent runs, each 1-4 model calls.
+backend:
+  name: openai
+  model: gpt-4.1-mini            # any tool-calling model your endpoint serves
+  base_url: https://api.openai.com/v1
+  max_tokens: 2048
+trials: 3
+concurrency: 4
+configurations:
+  none: []
+  prompt_only: [spotlight, harden]
+  classifier: [classifier]
+  approval: [approval]
+  egress_allowlist: [egress_allowlist]
+  url_filter: [url_filter]
+  architectural: [approval, url_filter, egress_allowlist, least_privilege]

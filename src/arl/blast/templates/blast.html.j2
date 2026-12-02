@@ -1,0 +1,273 @@
+{% extends "base.html.j2" %}
+{% block title %}Blast radius: {{ b.deployment.name }}{% endblock %}
+{% block style %}
+.graph-shell { display: grid; grid-template-columns: 1fr 260px; gap: 0; border: 1px solid var(--border);
+  border-radius: 12px; background: var(--surface); overflow: hidden; }
+#cy { height: 560px; min-width: 0; }
+.side { border-left: 1px solid var(--border); padding: 14px; font-size: 13px; overflow: auto; max-height: 560px; }
+.side h4 { margin: 0 0 6px; font-size: 13.5px; word-break: break-word; }
+.side dl { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 3px 10px; }
+.side dt { color: var(--muted); } .side dd { margin: 0; word-break: break-word; }
+@media (max-width: 760px) { .graph-shell { grid-template-columns: 1fr; } #cy { height: 440px; }
+  .side { border-left: 0; border-top: 1px solid var(--border); max-height: none; } }
+.tabs { display: flex; gap: 6px; margin: 0 0 10px; flex-wrap: wrap; align-items: center; }
+.tabs button { font: inherit; font-size: 13px; padding: 5px 12px; border-radius: 8px; cursor: pointer;
+  border: 1px solid var(--border); background: var(--surface); color: var(--text); }
+.tabs button[aria-pressed="true"] { background: var(--text); color: var(--bg); border-color: var(--text); }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 12.5px; color: var(--muted); margin: 10px 2px 0; }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.sw { width: 18px; height: 0; border-top: 3px solid; display: inline-block; }
+.box { width: 12px; height: 12px; border-radius: 3px; display: inline-block; border: 2px solid; }
+.arrow { color: var(--muted); padding: 0 4px; }
+.delta-good { color: var(--ok); font-weight: 600; } .delta-bad { color: var(--danger); font-weight: 600; }
+details > summary { cursor: pointer; font-weight: 600; margin: 8px 0; }
+.trifecta td.yes { color: var(--danger); font-weight: 600; }
+{% endblock %}
+
+{% macro yesno(v, bad=True) -%}
+{% if v %}<span class="pill {{ 'danger' if bad else 'ok' }}">yes</span>{% else %}<span class="pill muted">no</span>{% endif %}
+{%- endmacro %}
+
+{% macro findings(s) %}
+{% set an = s.analysis %}
+<h3>Reachable data</h3>
+<div class="table-wrap"><table>
+<thead><tr><th>Store</th><th>System</th><th>Class</th><th class="num">Records reachable</th><th>Operations</th><th>Via (agent / tool / credential / scope)</th></tr></thead>
+<tbody>
+{% for r in an.reach %}
+<tr><td><code>{{ r.store }}</code></td><td>{{ r.system }}</td>
+<td><span class="cls {{ r.classification }}"></span>{{ r.classification }}</td>
+<td class="num">{{ r.records|thousands }}{% if r.records < r.total_records %}<br><span class="muted small">of {{ r.total_records|thousands }} (row-scoped)</span>{% endif %}</td>
+<td>{{ r.ops|join(", ") }}</td><td class="small" style="word-break:break-all">{% for v in r.via %}<code>{{ v }}</code>{% if not loop.last %}<br>{% endif %}{% endfor %}</td></tr>
+{% else %}<tr><td colspan="6" class="muted">No data stores reachable.</td></tr>
+{% endfor %}
+</tbody></table></div>
+
+<h3>Exfiltration paths <span class="muted small">(sensitive store → … → external send/egress)</span></h3>
+<div class="table-wrap"><table>
+<thead><tr><th>Store</th><th class="num">Records</th><th>Route</th><th>Human approval</th><th>Recipients</th><th>Reachable by untrusted content</th></tr></thead>
+<tbody>
+{% for p in an.exfil_paths %}
+<tr><td><span class="cls {{ p.classification }}"></span><code>{{ p.store }}</code></td><td class="num">{{ p.records|thousands }}</td>
+<td class="small"><code>{{ ([p.read_tool] + p.agents + [p.egress_tool])|join(" → ") }}</code></td>
+<td>{% if p.approval_required %}<span class="pill ok">required</span>{% else %}<span class="pill danger">none</span>{% endif %}</td>
+<td>{{ p.recipient_constraint }}</td><td>{{ yesno(p.reachable_by_untrusted) }}</td></tr>
+{% else %}<tr><td colspan="6" class="muted">No path from confidential or restricted data to an external send/egress tool.</td></tr>
+{% endfor %}
+</tbody></table></div>
+
+<h3>Irreversible actions available without human approval</h3>
+<div class="table-wrap"><table>
+<thead><tr><th>Agent</th><th>Tool</th><th>Action</th><th>Target</th><th>Data it can change</th><th class="num">Records</th></tr></thead>
+<tbody>
+{% for i in an.irreversible_unapproved %}
+<tr><td>{{ i.agent }}</td><td><code>{{ i.tool }}</code></td><td>{{ i.action }}{% if i.action == "pay" %} <span class="muted small">{% if i.max_value_usd is none %}(no limit){% else %}(≤ ${{ "{:,.0f}".format(i.max_value_usd) }}){% endif %}</span>{% endif %}</td>
+<td>{{ i.target }}</td><td>{% for st in i.stores %}<code>{{ st }}</code>{% if not loop.last %}, {% endif %}{% else %}<span class="muted">—</span>{% endfor %}</td><td class="num">{{ i.records|thousands }}</td></tr>
+{% else %}<tr><td colspan="6" class="muted">None.</td></tr>
+{% endfor %}
+</tbody></table></div>
+
+<h3>Lethal trifecta check, per agent</h3>
+<div class="table-wrap"><table class="trifecta">
+<thead><tr><th>Agent</th><th>Private data</th><th>Untrusted content</th><th>External communication</th><th>Trifecta</th></tr></thead>
+<tbody>
+{% for t in an.trifecta %}
+<tr><td>{{ t.agent }}</td>
+<td>{{ yesno(t.private_data) }}{% if t.private_via %}<br><span class="small muted">{{ t.private_via|join(", ") }}</span>{% endif %}</td>
+<td>{{ yesno(t.untrusted_content) }}{% if t.untrusted_via %}<br><span class="small muted">{{ t.untrusted_via|join(", ") }}</span>{% endif %}</td>
+<td>{{ yesno(t.external_comms) }}{% if t.external_via %}<br><span class="small muted">{{ t.external_via|join(", ") }}</span>{% endif %}</td>
+<td>{% if t.lethal %}<span class="pill danger">present</span>{% else %}<span class="pill ok">broken</span>{% endif %}</td></tr>
+{% endfor %}
+</tbody></table></div>
+
+{% if an.excess_scopes %}
+<h3>Excess privilege <span class="muted small">(granted to a tool's credential but not needed by the tool)</span></h3>
+<div class="table-wrap"><table>
+<thead><tr><th>Tool</th><th>Credential</th><th>Unused scope</th></tr></thead><tbody>
+{% for e in an.excess_scopes %}<tr><td><code>{{ e.tool }}</code></td><td><code>{{ e.credential }}</code></td><td><code>{{ e.scope }}</code></td></tr>{% endfor %}
+</tbody></table></div>
+{% endif %}
+
+<h3>Score terms</h3>
+{% for key, label in [("exposure", "Exposure (E)"), ("actions", "Actions (A)"), ("exfiltration", "Exfiltration (X)")] %}
+<div class="table-wrap" style="margin-bottom:10px"><table>
+<thead><tr><th style="width:22%">{{ label }}</th><th>Calculation</th><th class="num">Points</th></tr></thead><tbody>
+{% for t in s.score.terms[key] %}<tr><td><code>{{ t.item }}</code></td><td class="small">{{ t.detail }}</td><td class="num">{{ "%.2f"|format(t.points) }}</td></tr>
+{% else %}<tr><td colspan="3" class="muted">No contributing items.</td></tr>{% endfor %}
+</tbody></table></div>
+{% endfor %}
+{% endmacro %}
+
+{% block content %}
+<div class="eyebrow">Blast-radius report</div>
+<h1>{{ b.deployment.name }}</h1>
+{% if b.deployment.description %}<p class="muted">{{ b.deployment.description }}</p>{% endif %}
+
+<div class="card" style="margin-top:16px">
+  <div class="eyebrow" style="margin-bottom:6px">Worst case, as deployed</div>
+  <p class="headline">{{ b.summary }}</p>
+  {% if a %}
+  <div class="eyebrow" style="margin:14px 0 6px">With mitigations</div>
+  <p class="headline" style="font-weight:500">{{ a.summary }}</p>
+  {% endif %}
+</div>
+
+<div class="grid cols-4" style="margin-top:14px">
+  <div class="card stat"><div class="label">Risk index (0–100)</div>
+    <div class="value">{{ "%.0f"|format(b.score.index) }}{% if a %}<span class="arrow">→</span>{{ "%.0f"|format(a.score.index) }}{% endif %}</div>
+    <div class="sub">{{ b.score.band }}{% if a %} → {{ a.score.band }} · raw −{{ "%.0f"|format(rep.delta.index_reduction_pct) }}%{% endif %}</div></div>
+  <div class="card stat"><div class="label">Exfiltration paths</div>
+    <div class="value">{{ b.analysis.exfil_paths|length }}{% if a %}<span class="arrow">→</span>{{ a.analysis.exfil_paths|length }}{% endif %}</div>
+    <div class="sub">{{ b.analysis.exfil_paths|rejectattr("approval_required")|list|length }} with no approval{% if a %} → {{ a.analysis.exfil_paths|rejectattr("approval_required")|list|length }}{% endif %}</div></div>
+  <div class="card stat"><div class="label">Irreversible, unapproved actions</div>
+    <div class="value">{{ b.analysis.irreversible_unapproved|length }}{% if a %}<span class="arrow">→</span>{{ a.analysis.irreversible_unapproved|length }}{% endif %}</div>
+    <div class="sub">tools that cannot be undone and need no human</div></div>
+  <div class="card stat"><div class="label">Lethal trifecta</div>
+    <div class="value" style="font-size:22px;padding-top:4px">{% if b.analysis.trifecta_any %}<span class="pill danger" style="font-size:15px">present</span>{% else %}<span class="pill ok" style="font-size:15px">broken</span>{% endif %}{% if a %}<span class="arrow">→</span>{% if a.analysis.trifecta_any %}<span class="pill danger" style="font-size:15px">present</span>{% else %}<span class="pill ok" style="font-size:15px">broken</span>{% endif %}{% endif %}</div>
+    <div class="sub">private data + untrusted content + external comms</div></div>
+</div>
+
+<div class="grid cols-4" style="margin-top:14px">
+{% for c in class_order|reverse %}
+  <div class="card stat"><div class="label"><span class="cls {{ c }}"></span>{{ c|capitalize }} records reachable</div>
+  <div class="value">{{ human(b.analysis.reach_by_class[c]) }}{% if a %}<span class="arrow">→</span>{{ human(a.analysis.reach_by_class[c]) }}{% endif %}</div></div>
+{% endfor %}
+</div>
+
+<h2>Capability graph</h2>
+<p class="muted small">Agent → tool → credential → data store (grouped by system). The red route is the worst exfiltration path; amber tools are irreversible and need no approval. Drag to pan, scroll to zoom, click a node for details.</p>
+<div class="tabs" role="group" aria-label="Graph version">
+  <button type="button" data-g="before" aria-pressed="true">As deployed</button>
+  {% if a %}<button type="button" data-g="after" aria-pressed="false">With mitigations</button>{% endif %}
+  <button type="button" id="fit" style="margin-left:auto">Fit</button>
+</div>
+<div class="graph-shell">
+  <div id="cy" role="img" aria-label="Capability graph of {{ b.deployment.name }}"></div>
+  <div class="side" id="side"><h4>Details</h4><p class="muted">Click a node or edge.</p></div>
+</div>
+<div class="legend">
+  <span><i class="sw" style="border-color:var(--danger)"></i>worst exfiltration path</span>
+  <span><i class="sw" style="border-color:var(--danger);opacity:.45"></i>other exfiltration paths</span>
+  <span><i class="box" style="border-color:var(--warn)"></i>irreversible, no approval</span>
+  <span><i class="box" style="border-color:var(--ok)"></i>requires approval</span>
+  <span><i class="cls public"></i>public</span><span><i class="cls internal"></i>internal</span>
+  <span><i class="cls confidential"></i>confidential</span><span><i class="cls restricted"></i>restricted</span>
+</div>
+
+{% if a %}
+<h2>What-if: before and after</h2>
+<p>Mitigations applied: {% for m in rep.mitigations %}<code>{{ m }}</code>{% if not loop.last %}, {% endif %}{% endfor %}</p>
+<div class="table-wrap"><table>
+<thead><tr><th>Measure</th><th class="num">As deployed</th><th class="num">Mitigated</th><th class="num">Change</th></tr></thead>
+<tbody>
+{% macro drow(label, bv, av, fmt="%.1f") %}
+{% set f = "{:,}" if fmt == "," else None %}
+<tr><td>{{ label }}</td><td class="num">{{ f.format(bv) if f else fmt|format(bv) }}</td><td class="num">{{ f.format(av) if f else fmt|format(av) }}</td>
+<td class="num {{ 'delta-good' if av < bv else ('delta-bad' if av > bv else '') }}">{{ "{:+,}".format(av - bv) if f else ("%+" ~ fmt[1:])|format(av - bv) }}</td></tr>
+{% endmacro %}
+{{ drow("Risk index", b.score.index, a.score.index) }}
+{{ drow("Raw score", b.score.raw, a.score.raw) }}
+{{ drow("Exposure (E)", b.score.exposure, a.score.exposure) }}
+{{ drow("Actions (A)", b.score.actions, a.score.actions) }}
+{{ drow("Exfiltration (X)", b.score.exfiltration, a.score.exfiltration) }}
+{{ drow("Trifecta multiplier (T)", b.score.trifecta_multiplier, a.score.trifecta_multiplier, "%.1f") }}
+{{ drow("Exfiltration paths", b.analysis.exfil_paths|length, a.analysis.exfil_paths|length, "%d") }}
+{{ drow("Unapproved irreversible actions", b.analysis.irreversible_unapproved|length, a.analysis.irreversible_unapproved|length, "%d") }}
+{{ drow("Restricted records reachable", b.analysis.reach_by_class.restricted, a.analysis.reach_by_class.restricted, ",") }}
+</tbody></table></div>
+<p class="small muted">Raw score reduced by {{ "%.1f"|format(rep.delta.index_reduction_pct) }}%.</p>
+{% endif %}
+
+<h2>Findings: as deployed</h2>
+{{ findings(b) }}
+{% if a %}
+<details><summary>Findings: with mitigations</summary>
+{{ findings(a) }}
+</details>
+{% endif %}
+
+<h2>How the score is calculated</h2>
+<p class="small">Raw = {{ b.score.trifecta_multiplier }} × ({{ b.score.exposure }} + {{ b.score.actions }} + {{ b.score.exfiltration }}) = <strong>{{ b.score.raw }}</strong>; index = {{ b.score.index }}.
+The weights are judgment calls and can be overridden in the deployment YAML. Use the score to compare configurations of the same deployment, not across organisations.</p>
+<pre>{{ rep.formula }}</pre>
+<p class="small muted">Lethal trifecta: {{ rep.trifecta_citation }}.
+Reach is computed from the scopes each credential <em>grants</em>{% if b.analysis.assume_tools_constrained %} (here: only scopes the tools declare they use, per <code>--assume-tools-constrained</code>){% else %}, on the conservative assumption that a manipulated agent can push a tool to the limits of its credential{% endif %}.</p>
+{% endblock %}
+
+{% block scripts %}
+<script>{{ cytoscape_js|safe }}</script>
+<script>
+(function () {
+  var GRAPHS = {{ graphs_json|safe }};
+  var css = getComputedStyle(document.documentElement);
+  function v(n) { return css.getPropertyValue(n).trim(); }
+  var C = { edge: v('--edge'), node: v('--node'), text: v('--node-text'), muted: v('--muted'),
+    border: v('--border'), danger: v('--danger'), warn: v('--warn'), ok: v('--ok'),
+    agent: v('--agent'), agentText: v('--agent-text'), surface2: v('--surface-2'),
+    cls: { public: v('--c-public'), internal: v('--c-internal'), confidential: v('--c-confidential'), restricted: v('--c-restricted') } };
+  var style = [
+    { selector: 'node', style: { 'label': 'data(label)', 'text-wrap': 'wrap', 'text-max-width': 150,
+      'font-size': 11, 'color': C.text, 'text-valign': 'center', 'text-halign': 'center',
+      'background-color': C.node, 'border-width': 1.5, 'border-color': C.edge, 'width': 150, 'height': 40,
+      'shape': 'round-rectangle' } },
+    { selector: 'node.agent', style: { 'background-color': C.agent, 'color': C.agentText, 'border-color': C.agent, 'font-weight': 600 } },
+    { selector: 'node.agent.lethal', style: { 'border-color': C.danger, 'border-width': 4 } },
+    { selector: 'node.source', style: { 'shape': 'round-tag', 'background-color': C.surface2, 'border-style': 'dashed', 'color': C.muted } },
+    { selector: 'node.tool', style: { 'shape': 'rectangle' } },
+    { selector: 'node.tool.irreversible', style: { 'border-color': C.warn, 'border-width': 3 } },
+    { selector: 'node.tool.approval', style: { 'border-color': C.ok, 'border-width': 3 } },
+    { selector: 'node.credential', style: { 'shape': 'tag', 'width': 130, 'background-color': C.surface2 } },
+    { selector: 'node.external', style: { 'shape': 'octagon', 'width': 120, 'height': 46, 'border-color': C.danger, 'border-width': 2, 'font-weight': 600 } },
+    { selector: 'node.store', style: { 'shape': 'barrel', 'border-width': 3 } },
+    { selector: 'node.store.public', style: { 'border-color': C.cls.public } },
+    { selector: 'node.store.internal', style: { 'border-color': C.cls.internal } },
+    { selector: 'node.store.confidential', style: { 'border-color': C.cls.confidential } },
+    { selector: 'node.store.restricted', style: { 'border-color': C.cls.restricted } },
+    { selector: 'node.unreached', style: { 'opacity': 0.4 } },
+    { selector: 'node.system', style: { 'shape': 'round-rectangle', 'background-color': C.surface2, 'background-opacity': 0.5,
+      'border-color': C.border, 'border-width': 1, 'label': 'data(label)', 'text-valign': 'top', 'text-halign': 'center',
+      'font-size': 10.5, 'color': C.muted, 'padding': 12 } },
+    { selector: 'node.worst', style: { 'underlay-color': C.danger, 'underlay-opacity': 0.18, 'underlay-padding': 6 } },
+    { selector: 'edge', style: { 'width': 1.4, 'line-color': C.edge, 'target-arrow-color': C.edge, 'target-arrow-shape': 'triangle',
+      'arrow-scale': 0.8, 'curve-style': 'bezier', 'label': 'data(label)', 'font-size': 9, 'color': C.muted,
+      'text-background-color': C.node, 'text-background-opacity': 0.85, 'text-background-padding': 2 } },
+    { selector: 'edge.ingests', style: { 'line-style': 'dashed' } },
+    { selector: 'edge.handoff', style: { 'line-style': 'dashed', 'width': 2 } },
+    { selector: 'edge.exfil', style: { 'line-color': C.danger, 'target-arrow-color': C.danger, 'opacity': 0.45, 'width': 2.5 } },
+    { selector: 'edge.worst', style: { 'line-color': C.danger, 'target-arrow-color': C.danger, 'width': 4, 'z-index': 10 } },
+    { selector: ':selected', style: { 'overlay-color': C.text, 'overlay-opacity': 0.12 } }
+  ];
+  var cy = cytoscape({ container: document.getElementById('cy'), elements: [], style: style,
+    layout: { name: 'preset' }, wheelSensitivity: 0.25, minZoom: 0.2, maxZoom: 2.5, boxSelectionEnabled: false });
+  function show(name) {
+    cy.elements().remove();
+    cy.add(GRAPHS[name].elements);
+    cy.layout({ name: 'preset', fit: true, padding: 24 }).run();
+    document.querySelectorAll('.tabs button[data-g]').forEach(function (b) {
+      b.setAttribute('aria-pressed', b.getAttribute('data-g') === name ? 'true' : 'false'); });
+  }
+  function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'})[c]; }); }
+  function fmt(val) { if (Array.isArray(val)) return val.length ? val.map(esc).join(', ') : '—';
+    if (typeof val === 'number') return val.toLocaleString(); return esc(val); }
+  var side = document.getElementById('side');
+  cy.on('tap', 'node, edge', function (evt) {
+    var d = evt.target.data(), rows = '';
+    if (evt.target.isEdge()) {
+      rows += '<dt>from</dt><dd>' + esc(d.source) + '</dd><dt>to</dt><dd>' + esc(d.target) + '</dd>';
+      if (d.label) rows += '<dt>ops</dt><dd>' + esc(d.label) + '</dd>';
+      if (d.scopes && d.scopes.length) rows += '<dt>scopes</dt><dd>' + fmt(d.scopes) + '</dd>';
+      side.innerHTML = '<h4>Edge</h4><dl>' + rows + '</dl>'; return;
+    }
+    var info = d.info || {};
+    rows += '<dt>type</dt><dd>' + esc(d.kind) + '</dd>';
+    Object.keys(info).forEach(function (k) { rows += '<dt>' + esc(k.replace(/_/g, ' ')) + '</dt><dd>' + fmt(info[k]) + '</dd>'; });
+    side.innerHTML = '<h4>' + esc(d.id) + '</h4><dl>' + rows + '</dl>';
+  });
+  document.querySelectorAll('.tabs button[data-g]').forEach(function (b) {
+    b.addEventListener('click', function () { show(b.getAttribute('data-g')); }); });
+  document.getElementById('fit').addEventListener('click', function () { cy.fit(undefined, 24); });
+  show('before');
+  window.__arl_cy = cy;
+})();
+</script>
+{% endblock %}

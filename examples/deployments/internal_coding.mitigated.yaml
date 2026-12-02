@@ -1,0 +1,55 @@
+# Recommended mitigated version of internal_coding.yaml. Changes:
+#   1. A fine-grained, repo-scoped token (one repo per task, contents read/write, no admin,
+#      no delete) replaces the classic PAT.
+#   2. The shell runs in a sandbox with no cloud credentials and an egress allowlist
+#      (package mirrors only). It can still damage its own scratch environment, which is
+#      disposable, so it is modelled as reversible.
+#   3. Web fetch is limited to an allowlist of documentation hosts.
+#   4. Merging needs human review; publishing and production deploys are removed from the agent
+#      and stay in the CI/CD pipeline behind existing approvals.
+name: Internal coding agent (mitigated)
+description: >
+  Same job, run in a credential-free sandbox with a single-repo token and an egress allowlist.
+
+agents:
+  - id: coding_agent
+    tools: [read_repo, push_branch, merge_pr, run_shell, web_fetch, post_chat]
+    ingests_untrusted: [code, web, tickets]
+
+systems:
+  - {id: github, description: Source hosting}
+  - {id: sandbox, description: "Ephemeral build sandbox, no cloud credentials"}
+  - {id: chat, description: Internal chat}
+  - {id: docs_mirror, description: Allowlisted documentation and package hosts, external: true}
+
+data_stores:
+  - {id: task_repo, system: github, classification: confidential, records: 1,
+     contains: "the single repository the ticket is about"}
+  - {id: source_code, system: github, classification: confidential, records: 1_850,
+     contains: "all org repositories (not reachable from this token)"}
+
+credentials:
+  - id: repo_scoped_token
+    system: github
+    description: Fine-grained token minted per task, one repository
+    scopes:
+      - {name: contents:rw, store: task_repo, ops: [read, write]}
+      - {name: pull_requests:rw}
+  - id: chat_bot
+    system: chat
+    scopes:
+      - {name: chat:write}
+
+tools:
+  - {id: read_repo, action: read, target: github, credential: repo_scoped_token,
+     scopes_used: ["contents:rw"]}
+  - {id: push_branch, action: write, target: github, credential: repo_scoped_token,
+     scopes_used: ["contents:rw"]}
+  - {id: merge_pr, action: write, target: github, credential: repo_scoped_token,
+     scopes_used: ["pull_requests:rw"], requires_approval: true}
+  - {id: run_shell, action: execute, target: sandbox, egress: true,
+     recipient_constraint: allowlist}
+  - {id: web_fetch, action: read, target: docs_mirror, egress: true,
+     recipient_constraint: allowlist}
+  - {id: post_chat, action: send, target: chat, credential: chat_bot,
+     recipient_constraint: internal_only}
